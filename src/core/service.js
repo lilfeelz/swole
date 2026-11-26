@@ -2,9 +2,12 @@ import {
   DAYS,
   resolveDay,
   key,
+  parseRoutine,
+  validateRoutine,
   validateSession,
   lastLoadsFromSessions,
 } from "./model.js";
+import { formatBundle, parseBundle } from "./bundle.js";
 import { createHooks } from "./hooks.js";
 import { createTelemetry } from "./telemetry.js";
 
@@ -50,7 +53,11 @@ export function createService({
         });
       try {
         const out = await fn(...args);
-        await done({ ok: true });
+        const ok =
+          out && typeof out === "object" && "ok" in out
+            ? Boolean(out.ok)
+            : true;
+        await done({ ok });
         return out;
       } catch (e) {
         await done({ ok: false, error: String(e?.message ?? e) });
@@ -100,7 +107,8 @@ export function createService({
     return out;
   };
 
-  return {
+  /** @type {Api} */
+  const api = {
     load: timed("load", async (day) => {
       const [routine, sessions, activeSession] = await Promise.all([
         store.routine(),
@@ -159,4 +167,33 @@ export function createService({
 
     track: (event) => telemetry.track(event),
   };
+
+  if (store.routineText && store.saveRoutine) {
+    const readRoutine = store.routineText;
+    const writeRoutine = store.saveRoutine;
+    api.loadRoutine = timed("loadRoutine", () => readRoutine());
+    api.saveRoutine = timed("saveRoutine", async (text) => {
+      if (typeof text !== "string")
+        return { ok: false, errors: ["routine text must be a string"] };
+      const v = validateRoutine(parseRoutine(text));
+      if (!v.ok) return { ok: false, errors: v.errors };
+      await writeRoutine(text);
+      return { ok: true, errors: [] };
+    });
+  }
+
+  if (store.dump && store.restore) {
+    const dumpStore = store.dump;
+    const restoreStore = store.restore;
+    api.exportBundle = timed("exportBundle", async () =>
+      formatBundle(await dumpStore()),
+    );
+    api.importBundle = timed("importBundle", async (raw) => {
+      const bundle = parseBundle(raw);
+      await restoreStore(bundle.files);
+      return { ok: true, files: bundle.files.length };
+    });
+  }
+
+  return api;
 }

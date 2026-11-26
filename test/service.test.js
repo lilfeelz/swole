@@ -142,3 +142,80 @@ test("save rejects an invalid session, stores nothing and reports the error", as
   assert.equal(store.list.length, 1);
   assert.equal(sink.events.at(-1)?.data.ok, false);
 });
+
+test("service exposes routine and bundle methods only when store provides them", () => {
+  const base = createService({ store: memoryStore() });
+  assert.equal(base.loadRoutine, undefined);
+  assert.equal(base.saveRoutine, undefined);
+  assert.equal(base.exportBundle, undefined);
+  assert.equal(base.importBundle, undefined);
+});
+
+test("service loadRoutine and saveRoutine validate before writing", async () => {
+  let routineRaw = "MONDAY\nDeadlift / 2x4+\n";
+  let writes = 0;
+  let dumped = [{ path: "routine.txt", text: routineRaw }];
+  let restores = 0;
+  const sink = memorySink();
+
+  const service = createService({
+    store: {
+      ...memoryStore(),
+      routineText: async () => routineRaw,
+      saveRoutine: async (text) => {
+        writes++;
+        routineRaw = text;
+        dumped = [{ path: "routine.txt", text }];
+      },
+      dump: async () => dumped,
+      restore: async (files) => {
+        restores++;
+        dumped = files;
+        routineRaw = files.find((f) => f.path === "routine.txt")?.text ?? "";
+      },
+    },
+    telemetry: createTelemetry([sink]),
+  });
+
+  assert.equal(await service.loadRoutine?.(), "MONDAY\nDeadlift / 2x4+\n");
+
+  const badEmpty = await service.saveRoutine?.("# comments only\n");
+  assert.equal(badEmpty?.ok, false);
+  assert.match(badEmpty?.errors.join("; ") ?? "", /no days/);
+  assert.equal(writes, 0);
+  assert.equal(sink.events.at(-1)?.data.ok, false);
+
+  const badDay = await service.saveRoutine?.("MONDAY\n");
+  assert.equal(badDay?.ok, false);
+  assert.match(badDay?.errors.join("; ") ?? "", /no exercises/);
+  assert.equal(writes, 0);
+
+  const next = "TUESDAY\nSquat / 3x5\n";
+  const good = await service.saveRoutine?.(next);
+  assert.deepEqual(good, { ok: true, errors: [] });
+  assert.equal(writes, 1);
+  assert.equal(await service.loadRoutine?.(), next);
+
+  const bundle = await service.exportBundle?.();
+  assert.equal(bundle?.version, 1);
+  assert.deepEqual(bundle?.files, [{ path: "routine.txt", text: next }]);
+
+  await assert.rejects(
+    service.importBundle?.(
+      '{"version":99,"exportedAt":"2026-11-26T00:00:00Z","files":[]}',
+    ) ?? Promise.reject(),
+    /unsupported bundle version/,
+  );
+  assert.equal(restores, 0);
+
+  const imported = await service.importBundle?.(
+    JSON.stringify({
+      version: 1,
+      exportedAt: "2026-11-26T10:00:00.000Z",
+      files: [{ path: "routine.txt", text: "FRIDAY\nRow / 3x8\n" }],
+    }),
+  );
+  assert.deepEqual(imported, { ok: true, files: 1 });
+  assert.equal(restores, 1);
+  assert.equal(await service.loadRoutine?.(), "FRIDAY\nRow / 3x8\n");
+});

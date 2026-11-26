@@ -4,9 +4,11 @@ import {
   formatSession,
   logPathForSession,
 } from "../core/model.js";
+import { assertBundleFiles } from "../core/bundle.js";
 
 /**
  * @typedef {import("../../types/swole.d.ts").Store} Store
+ * @typedef {import("../../types/swole.d.ts").BundleFile} BundleFile
  */
 
 /**
@@ -26,7 +28,8 @@ export function createGitStore({
   commit = async () => {},
   push = async () => {},
 }) {
-  const sessionPath = `${dir}/session.txt`;
+  const root = dir.replace(/\/+$/, "");
+  const sessionPath = `${root}/session.txt`;
   const read = async (f) => {
     try {
       return await fs.readFile(f, "utf8");
@@ -61,6 +64,7 @@ export function createGitStore({
     if (!(await exists(d))) return [];
     const out = [];
     for (const name of (await fs.readdir(d)).sort()) {
+      if (name.startsWith(".")) continue;
       const p = `${d}/${name}`;
       if ((await fs.stat(p)).isDirectory()) out.push(...(await walk(p)));
       else if (name.endsWith(".txt")) out.push(p);
@@ -69,11 +73,20 @@ export function createGitStore({
   };
 
   return {
-    routine: async () => parseRoutine((await read(`${dir}/routine.txt`)) ?? ""),
+    routine: async () =>
+      parseRoutine((await read(`${root}/routine.txt`)) ?? ""),
+
+    routineText: async () => (await read(`${root}/routine.txt`)) ?? "",
+
+    async saveRoutine(text) {
+      await mkdirp(root);
+      await fs.writeFile(`${root}/routine.txt`, text, "utf8");
+      await commit("routine: edit");
+    },
 
     sessions: async () => {
       const list = await Promise.all(
-        (await walk(`${dir}/log`)).map(async (f) =>
+        (await walk(`${root}/log`)).map(async (f) =>
           parseSession(await read(f)),
         ),
       );
@@ -81,7 +94,7 @@ export function createGitStore({
     },
 
     async append(session) {
-      let f = logPathForSession(session, `${dir}/log`);
+      let f = logPathForSession(session, `${root}/log`);
       while (await exists(f))
         f = f.replace(/(\d+)\.txt$/, (_, t) => `${Number(t) + 1}.txt`);
       await mkdirp(f.slice(0, f.lastIndexOf("/")));
@@ -109,12 +122,43 @@ export function createGitStore({
         await commit("session: discard");
         return;
       }
-      await mkdirp(dir);
+      await mkdirp(root);
       await fs.writeFile(sessionPath, formatSession(session), "utf8");
       const day = String(session.day).toLowerCase();
       await commit(
         session.endAt ? `session: stop ${day}` : `session: start ${day}`,
       );
+    },
+
+    async dump() {
+      const paths = await walk(root);
+      const prefix = `${root}/`;
+      /** @type {BundleFile[]} */
+      const out = await Promise.all(
+        paths.map(async (full) => ({
+          path: full.startsWith(prefix) ? full.slice(prefix.length) : full,
+          text: (await read(full)) ?? "",
+        })),
+      );
+      return out.sort((a, b) =>
+        a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+      );
+    },
+
+    async restore(files) {
+      const valid = assertBundleFiles(files);
+      const existing = await walk(root);
+      const keep = new Set(valid.map((f) => `${root}/${f.path}`));
+      await mkdirp(root);
+      for (const file of valid) {
+        const full = `${root}/${file.path}`;
+        await mkdirp(full.slice(0, full.lastIndexOf("/")));
+        await fs.writeFile(full, file.text, "utf8");
+      }
+      for (const old of existing) {
+        if (!keep.has(old)) await fs.unlink(old);
+      }
+      await commit("import: restore bundle");
     },
   };
 }
