@@ -1,4 +1,5 @@
 import { ready, canon } from "../workline.js";
+import { parseBundle, MAX_BUNDLE_BYTES } from "../core/bundle.js";
 
 /**
  * Day the visitor picked before the UI mounted. A runtime can spend time seeding its
@@ -35,6 +36,17 @@ export function mount(api) {
   let busy = false;
   /** Latest day load; a slower earlier response must not overwrite it. */
   let loadSeq = 0;
+  let activeView = "session";
+  let routineSavedText = "";
+  /** @type {((ok: boolean) => void) | null} */
+  let resolveConfirm = null;
+
+  const canEditRoutine =
+    typeof api.loadRoutine === "function" &&
+    typeof api.saveRoutine === "function";
+  const canBundle =
+    typeof api.exportBundle === "function" &&
+    typeof api.importBundle === "function";
 
   /**
    * Formats a second count as HH:MM:SS.
@@ -260,6 +272,382 @@ export function mount(api) {
   }
 
   /**
+   * Clears cached day payloads and untouched drafts after a routine edit.
+   *
+   * @returns {void}
+   */
+  function clearRoutineCaches() {
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k.startsWith("swole_day_")) {
+          localStorage.removeItem(k);
+        } else if (k.startsWith("swole_draft_")) {
+          try {
+            const rows = JSON.parse(localStorage.getItem(k) || "[]");
+            if (
+              Array.isArray(rows) &&
+              rows.every((r) => !String(r?.load || "").trim())
+            ) {
+              localStorage.removeItem(k);
+            }
+          } catch {
+            localStorage.removeItem(k);
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  /**
+   * Clears all cached day payloads, drafts and timer state after a full restore.
+   *
+   * @returns {void}
+   */
+  function clearAllDataCaches() {
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith("swole_day_") || k.startsWith("swole_draft_"))) {
+          localStorage.removeItem(k);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    resetTimer();
+  }
+
+  /**
+   * Renders messages into an inline feedback container.
+   *
+   * @param {HTMLElement} el Container element.
+   * @param {string[]} messages Lines to display.
+   * @param {boolean} [ok] Whether to style as success instead of error.
+   * @returns {void}
+   */
+  function showErrors(el, messages, ok = false) {
+    el.textContent = "";
+    el.classList.toggle("ok", Boolean(ok));
+    if (!messages || !messages.length) {
+      el.hidden = true;
+      return;
+    }
+    for (const msg of messages) {
+      const item = document.createElement("div");
+      item.textContent = msg;
+      el.appendChild(item);
+    }
+    el.hidden = false;
+  }
+
+  /**
+   * Resolves the in-app confirmation modal if open.
+   *
+   * @param {boolean} ok Confirmation choice.
+   * @returns {void}
+   */
+  function finishConfirm(ok) {
+    $("confirm-modal").style.display = "none";
+    const done = resolveConfirm;
+    resolveConfirm = null;
+    if (done) done(ok);
+  }
+
+  /**
+   * Shows an in-app confirmation modal and resolves with the user's choice.
+   *
+   * @param {string} title Modal heading.
+   * @param {string} message Confirmation prompt.
+   * @param {string} [okLabel] Confirm button label.
+   * @returns {Promise<boolean>} Whether the user confirmed.
+   */
+  function askConfirm(title, message, okLabel = "Confirm") {
+    if (resolveConfirm) finishConfirm(false);
+    $("confirm-title").textContent = title;
+    $("confirm-msg").textContent = message;
+    $("confirm-ok").textContent = okLabel;
+    $("confirm-modal").style.display = "flex";
+    $("confirm-ok").focus();
+    return new Promise((resolve) => {
+      resolveConfirm = resolve;
+    });
+  }
+
+  /**
+   * Returns whether the routine editor holds unsaved changes.
+   *
+   * @returns {boolean} True when routine view has unpersisted edits.
+   */
+  function isRoutineDirty() {
+    return (
+      activeView === "routine" && $("routine-editor").value !== routineSavedText
+    );
+  }
+
+  /**
+   * Closes the routine editor and restores the session view.
+   *
+   * @returns {void}
+   */
+  function closeRoutine() {
+    activeView = "session";
+    $("routine-view").hidden = true;
+    $("list").hidden = false;
+    $("foot-bar").hidden = false;
+    $("title").textContent = $("day").value;
+    $("tab-routine").classList.remove("active");
+    $("tab-session").classList.add("active");
+    showErrors($("routine-errors"), []);
+  }
+
+  /**
+   * Opens the in-app routine editor with the current routine.txt text.
+   *
+   * @returns {Promise<void>} Resolves once loaded and shown.
+   */
+  async function openRoutine() {
+    if (!api.loadRoutine || activeView === "routine" || busy) return;
+    busy = true;
+    try {
+      const text = await api.loadRoutine();
+      routineSavedText = text;
+      $("routine-editor").value = text;
+      showErrors($("routine-errors"), []);
+      activeView = "routine";
+      $("list").hidden = true;
+      $("foot-bar").hidden = true;
+      $("routine-view").hidden = false;
+      $("title").textContent = "ROUTINE";
+      $("tab-session").classList.remove("active");
+      $("tab-routine").classList.add("active");
+      $("routine-editor").focus();
+    } catch (err) {
+      status(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      busy = false;
+    }
+  }
+
+  /**
+   * Leaves the routine editor, prompting if there are unsaved changes.
+   *
+   * @returns {Promise<boolean>} True if left or already in session view.
+   */
+  async function leaveRoutine() {
+    if (activeView !== "routine") return true;
+    if (isRoutineDirty()) {
+      const ok = await askConfirm(
+        "Unsaved changes",
+        "Discard unsaved edits to routine.txt?",
+        "Discard",
+      );
+      if (!ok) return false;
+    }
+    closeRoutine();
+    return true;
+  }
+
+  /**
+   * Validates and saves the edited routine text.
+   *
+   * @returns {Promise<void>} Resolves when complete.
+   */
+  async function saveRoutineEdit() {
+    if (!api.saveRoutine || busy) return;
+    const text = $("routine-editor").value;
+    busy = true;
+    $("routine-save").disabled = true;
+    try {
+      const res = await api.saveRoutine(text);
+      if (!res.ok) {
+        showErrors(
+          $("routine-errors"),
+          res.errors && res.errors.length ? res.errors : ["invalid routine"],
+        );
+        return;
+      }
+      routineSavedText = text;
+      clearRoutineCaches();
+      closeRoutine();
+      await load($("day").value);
+      status("routine saved", "ok");
+    } catch (err) {
+      showErrors($("routine-errors"), [
+        err instanceof Error ? err.message : String(err),
+      ]);
+    } finally {
+      busy = false;
+      $("routine-save").disabled = false;
+    }
+  }
+
+  /**
+   * Opens the Export / Import modal.
+   *
+   * @returns {void}
+   */
+  function openDataModal() {
+    showErrors($("data-feedback"), []);
+    $("data-modal").style.display = "flex";
+  }
+
+  /**
+   * Closes the Export / Import modal.
+   *
+   * @returns {void}
+   */
+  function closeDataModal() {
+    $("data-modal").style.display = "none";
+  }
+
+  /**
+   * Exports the workout bundle as formatted JSON and filename.
+   *
+   * @returns {Promise<{ name: string, text: string }>} Export payload.
+   */
+  async function buildExport() {
+    if (!api.exportBundle) throw new Error("export unavailable");
+    const bundle = await api.exportBundle();
+    return {
+      name: `swole-backup-${bundle.exportedAt.slice(0, 10)}.json`,
+      text: JSON.stringify(bundle, null, 2) + "\n",
+    };
+  }
+
+  /**
+   * Copies text to clipboard using Clipboard API or textarea fallback.
+   *
+   * @param {string} text Text to copy.
+   * @returns {Promise<void>} Resolves when copied.
+   */
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {
+        // fallback below when clipboard permission is absent in WebView/headless
+      }
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    if (!ok) throw new Error("clipboard copy failed");
+  }
+
+  /**
+   * Triggers bundle download via Android SAF bridge or browser Blob download.
+   *
+   * @returns {Promise<void>} Resolves after dispatch.
+   */
+  async function exportDownload() {
+    if (!canBundle || busy) return;
+    busy = true;
+    try {
+      const { name, text } = await buildExport();
+      if (window.SwoleAndroid?.saveFile) {
+        window.SwoleAndroid.saveFile(name, text);
+        showErrors(
+          $("data-feedback"),
+          ["choose save location on device"],
+          true,
+        );
+      } else {
+        const blob = new Blob([text], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showErrors($("data-feedback"), [`downloaded ${name}`], true);
+      }
+    } catch (err) {
+      showErrors($("data-feedback"), [
+        err instanceof Error ? err.message : String(err),
+      ]);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /**
+   * Exports and copies the JSON bundle to the clipboard.
+   *
+   * @returns {Promise<void>} Resolves after copy.
+   */
+  async function exportCopy() {
+    if (!canBundle || busy) return;
+    busy = true;
+    try {
+      const { text } = await buildExport();
+      await copyText(text);
+      showErrors($("data-feedback"), ["copied bundle JSON to clipboard"], true);
+    } catch (err) {
+      showErrors($("data-feedback"), [
+        err instanceof Error ? err.message : String(err),
+      ]);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /**
+   * Validates, confirms and imports a JSON bundle string.
+   *
+   * @param {string} raw Raw JSON bundle text.
+   * @returns {Promise<void>} Resolves once done or aborted.
+   */
+  async function importFromText(raw) {
+    if (!api.importBundle || busy) return;
+    showErrors($("data-feedback"), []);
+    let bundle;
+    try {
+      bundle = parseBundle(raw);
+    } catch (err) {
+      showErrors($("data-feedback"), [
+        err instanceof Error ? err.message : String(err),
+      ]);
+      return;
+    }
+    const ok = await askConfirm(
+      "Replace workout data?",
+      `Replace routine and logs with ${bundle.files.length} files from ${bundle.exportedAt}?`,
+      "Replace",
+    );
+    if (!ok) return;
+
+    busy = true;
+    $("import-apply").disabled = true;
+    try {
+      const res = await api.importBundle(raw);
+      clearAllDataCaches();
+      closeDataModal();
+      if (activeView === "routine") closeRoutine();
+      await load($("day").value);
+      status(`imported ${res.files} files`, "ok");
+    } catch (err) {
+      showErrors($("data-feedback"), [
+        err instanceof Error ? err.message : String(err),
+      ]);
+    } finally {
+      busy = false;
+      $("import-apply").disabled = false;
+    }
+  }
+
+  /**
    * Escapes text for use in HTML markup.
    *
    * @param {string} value Raw text.
@@ -370,8 +758,23 @@ export function mount(api) {
       $("day").appendChild(opt);
     }
     $("day").value = data.day;
-    $("title").textContent = data.day;
-    link($("tab-routine"), data.navLinks?.routine);
+    if (activeView === "session") $("title").textContent = data.day;
+    if (data.navLinks?.routine) {
+      link($("tab-routine"), data.navLinks.routine);
+      $("tab-routine").removeAttribute("role");
+      $("tab-routine").removeAttribute("tabindex");
+    } else if (canEditRoutine) {
+      $("tab-routine").removeAttribute("href");
+      $("tab-routine").removeAttribute("target");
+      $("tab-routine").removeAttribute("rel");
+      $("tab-routine").classList.remove("disabled");
+      $("tab-routine").setAttribute("role", "button");
+      $("tab-routine").tabIndex = 0;
+      $("tab-session").setAttribute("role", "button");
+      $("tab-session").tabIndex = 0;
+    } else {
+      link($("tab-routine"), undefined);
+    }
     link($("tab-log"), data.navLinks?.log);
 
     const draft = loadDraft(data.day);
@@ -682,19 +1085,94 @@ export function mount(api) {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       saveSessionState();
-      saveDraft();
+      if (activeView === "session") saveDraft();
     } else {
       updateClock();
     }
   });
   window.addEventListener("pagehide", () => {
     saveSessionState();
-    saveDraft();
+    if (activeView === "session") saveDraft();
   });
-  window.addEventListener("beforeunload", () => {
+  window.addEventListener("beforeunload", (evt) => {
     saveSessionState();
-    saveDraft();
+    if (activeView === "session") saveDraft();
+    if (isRoutineDirty()) {
+      evt.preventDefault();
+      evt.returnValue = "";
+    }
   });
+
+  $("confirm-cancel").addEventListener("click", () => finishConfirm(false));
+  $("confirm-ok").addEventListener("click", () => finishConfirm(true));
+  $("confirm-modal").addEventListener("click", (evt) => {
+    if (evt.target === $("confirm-modal")) finishConfirm(false);
+  });
+  document.addEventListener("keydown", (evt) => {
+    if (evt.key === "Escape" && resolveConfirm) finishConfirm(false);
+  });
+
+  if (canEditRoutine) {
+    const activate = (el, fn) => {
+      el.addEventListener("click", () => {
+        if (!el.hasAttribute("href")) void fn();
+      });
+      el.addEventListener("keydown", (evt) => {
+        if (
+          !el.hasAttribute("href") &&
+          (evt.key === "Enter" || evt.key === " ")
+        ) {
+          evt.preventDefault();
+          void fn();
+        }
+      });
+    };
+    activate($("tab-routine"), openRoutine);
+    activate($("tab-session"), leaveRoutine);
+    $("routine-cancel").addEventListener("click", () => void leaveRoutine());
+    $("routine-save").addEventListener("click", () => void saveRoutineEdit());
+  }
+
+  if (canBundle) {
+    $("data-btn").hidden = false;
+    $("data-btn").addEventListener("click", openDataModal);
+    $("data-close").addEventListener("click", closeDataModal);
+    $("data-modal").addEventListener("click", (evt) => {
+      if (evt.target === $("data-modal")) closeDataModal();
+    });
+    $("export-download").addEventListener("click", () => void exportDownload());
+    $("export-copy").addEventListener("click", () => void exportCopy());
+    $("import-apply").addEventListener(
+      "click",
+      () => void importFromText($("import-input").value),
+    );
+    $("import-pick").addEventListener("click", () => {
+      if (window.SwoleAndroid?.openFile) {
+        window.SwoleAndroid.openFile();
+      } else {
+        $("import-file").value = "";
+        $("import-file").click();
+      }
+    });
+    $("import-file").addEventListener("change", async () => {
+      const file = $("import-file").files?.[0];
+      if (!file) return;
+      if (file.size > MAX_BUNDLE_BYTES) {
+        showErrors($("data-feedback"), [
+          `bundle exceeds maximum size (${MAX_BUNDLE_BYTES} bytes)`,
+        ]);
+        return;
+      }
+      const text = await file.text();
+      $("import-input").value = text;
+      await importFromText(text);
+    });
+    window.__swoleImport = (text) => {
+      openDataModal();
+      $("import-input").value = text;
+      void importFromText(text);
+    };
+  }
 
   $("add-btn").addEventListener("click", openModal);
   $("modal-cancel").addEventListener("click", closeModal);
