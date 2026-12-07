@@ -39,12 +39,27 @@ export interface LogEntry {
   load: string;
 }
 
+export interface BundleFile {
+  path: string;
+  text: string;
+}
+
+export interface Bundle {
+  version: 1;
+  exportedAt: string;
+  files: BundleFile[];
+}
+
 export interface Store {
   routine(): Promise<Routine>;
   sessions(): Promise<Session[]>;
   append(session: Session): Promise<string>;
   getActive?(): Promise<Session | null>;
   setActive?(session: Session | null): Promise<void>;
+  routineText?(): Promise<string>;
+  saveRoutine?(text: string): Promise<void>;
+  dump?(): Promise<BundleFile[]>;
+  restore?(files: BundleFile[]): Promise<void>;
 }
 
 export interface ApiPayload {
@@ -70,4 +85,8 @@ export interface Api {
     label?: string;
     data?: any;
   }): Promise<void>;
+  loadRoutine?(): Promise<string>;
+  saveRoutine?(text: string): Promise<{ ok: boolean; errors: string[] }>;
+  exportBundle?(): Promise<Bundle>;
+  importBundle?(raw: string | Bundle): Promise<{ ok: boolean; files: number }>;
 }

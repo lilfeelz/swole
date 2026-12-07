@@ -15,6 +15,9 @@
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
 }
+[hidden] {
+  display: none !important;
+}
 body {
   margin: 0;
   padding: 16px 14px 170px;
@@ -483,4 +486,66 @@ select option {
 .row.invalid .name {
   color: var(--err);
   cursor: pointer;
+}
+.tab[role="button"] {
+  cursor: pointer;
+}
+.routine-view {
+  margin-top: 8px;
+}
+.routine-editor {
+  width: 100%;
+  min-height: 52vh;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--fg);
+  font:
+    14px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  resize: vertical;
+}
+.routine-editor:focus {
+  outline: none;
+  border-color: var(--purple);
+  box-shadow: 0 0 0 2px rgba(189, 147, 249, 0.25);
+}
+.routine-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+.inline-errors {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--err);
+  background: rgba(255, 85, 85, 0.12);
+  color: var(--err);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.inline-errors.ok {
+  border-color: var(--ok);
+  background: rgba(80, 250, 123, 0.12);
+  color: var(--ok);
+}
+.modal-card .inline-errors {
+  margin: 0 0 12px;
+}
+.data-section {
+  margin-bottom: 12px;
+}
+.confirm-overlay {
+  z-index: 110;
+}
+.confirm-msg {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--fg);
+  text-align: center;
 }

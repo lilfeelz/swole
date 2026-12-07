@@ -1,0 +1,4 @@
+# mimi reconciler recipe for the private workout app.
+install = "npm ci && npm run build"
+restart = "sudo -n launchctl kickstart -k system/com.lilfeelz.swole"
+health = "http://127.0.0.1:8094/"

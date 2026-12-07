@@ -36,8 +36,11 @@ Open <http://127.0.0.1:4173>. The demo keeps state in localStorage, seeded from 
 | gas     | Google Sheet `routine`/`log` tabs | `dist/gas`        |
 | cf      | Workers KV                        | Worker entrypoint |
 
+The `apk` shell includes an in-app routine editor (`Routine` tab) and JSON bundle
+export/import using Android SAF file pickers or web clipboard/file transfer.
+
 ```text
-src/core/      model, service, HTTP, lifecycle hooks, telemetry
+src/core/      model, bundle, service, HTTP, lifecycle hooks, telemetry
 src/runtimes/  local, demo, apk, gas, cf entrypoints
 src/stores/    git, browser, KV, spreadsheet adapters
 src/ui/        shared HTML/CSS/JS interface

@@ -1,0 +1,20 @@
+# Forgejo CI on the mimi runner (infra hosts/mimi/runners/forgejo); data commits do not run it.
+name: ci
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["data/**"]
+  pull_request:
+jobs:
+  check:
+    if: ${{ !endsWith(github.actor, '[bot]') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: linux-small
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
